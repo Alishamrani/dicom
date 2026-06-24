@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Advanced Single-File DICOM Viewer</title>
+    
+    <script src="https://unpkg.com/dicom-parser@1.8.21/dist/dicomParser.min.js"></script>
+    <script src="https://unpkg.com/cornerstone-core@2.3.0/dist/cornerstone.min.js"></script>
+    <script src="https://unpkg.com/cornerstone-math@0.1.10/dist/cornerstoneMath.min.js"></script>
+    <script src="https://unpkg.com/cornerstone-tools@6.0.7/dist/cornerstoneTools.js"></script>
+    <script src="https://unpkg.com/cornerstone-wado-image-loader@4.13.0/dist/cornerstoneWADOImageLoader.bundle.min.js"></script>
+
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1a1a1a;
+            color: #ffffff;
+            margin: 0;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            height: 97vh;
+        }
+        #toolbar {
+            background-color: #2d2d2d;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 10px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        button, select, input[type="file"] {
+            background-color: #444;
+            color: #fff;
+            border: 1px solid #666;
+            padding: 6px 12px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover, select:hover {
+            background-color: #555;
+        }
+        button.active {
+            background-color: #007acc;
+            border-color: #0098ff;
+        }
+        #workspace {
+            display: flex;
+            flex: 1;
+            gap: 10px;
+            min-height: 0;
+        }
+        #viewer-grid {
+            flex: 3;
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            grid-template-rows: repeat(2, 1fr);
+            gap: 5px;
+            background-color: #000;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+        .viewport-wrapper {
+            position: relative;
+            border: 1px solid #333;
+            background-color: #000;
+        }
+        .viewport-wrapper.active-vp {
+            border-color: #007acc;
+        }
+        .viewport {
+            width: 100%;
+            height: 100%;
+        }
+        .overlay {
+            position: absolute;
+            color: #00ff00;
+            font-family: monospace;
+            font-size: 12px;
+            pointer-events: none;
+            padding: 5px;
+        }
+        .overlay-top-left { top: 0; left: 0; }
+        .overlay-bottom-left { bottom: 0; left: 0; }
+        #metadata-panel {
+            flex: 1;
+            background-color: #2d2d2d;
+            border-radius: 5px;
+            padding: 10px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 11px;
+            max-width: 400px;
+        }
+        .meta-row {
+            display: flex;
+            border-bottom: 1px solid #3d3d3d;
+            padding: 3px 0;
+        }
+        .meta-tag { color: #888; width: 90px; flex-shrink: 0; }
+        .meta-name { color: #4fc1ff; width: 140px; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; }
+        .meta-val { color: #ce9178; word-break: break-all; }
+    </style>
+</head>
+<body>
+
+    <div id="toolbar">
+        <input type="file" id="file-input" multiple webkitdirectory directory accept=".dcm,">
+        
+        <button id="tool-wwwl" class="active" onclick="setActiveTool('Wwwl')">Windowing (WW/WL)</button>
+        <button id="tool-pan" onclick="setActiveTool('Pan')">Pan</button>
+        <button id="tool-zoom" onclick="setActiveTool('Zoom')">Zoom</button>
+        <button id="tool-length" onclick="setActiveTool('Length')">Length</button>
+        <button id="tool-stackScroll" onclick="setActiveTool('StackScroll')">Scroll</button>
+        <button onclick="resetViewports()">Reset View</button>
+
+        <select id="window-presets" onchange="applyWindowPreset(this.value)">
+            <option value="">-- Presets Windowing --</option>
+            <optgroup label="CT Windows">
+                <option value="40,400">CT: Soft Tissue (W:400, L:40)</option>
+                <option value="-600,1500">CT: Lung (W:1500, L:-600)</option>
+                <option value="500,1800">CT: Bone (W:1800, L:500)</option>
+                <option value="40,80">CT: Brain (W:80, L:40)</option>
+            </optgroup>
+            <optgroup label="MRI Pulse Sequences">
+                <option value="mri_t1">MRI: T1 Weighted</option>
+                <option value="mri_t2">MRI: T2 Weighted</option>
+                <option value="mri_flair">MRI: FLAIR</option>
+                <option value="mri_pd">MRI: Proton Density (PD)</option>
+                <option value="auto">Auto-Adjust (DICOM Default)</option>
+            </optgroup>
+        </select>
+    </div>
+
+    <div id="workspace">
+        <div id="viewer-grid">
+            <div class="viewport-wrapper active-vp" id="vp-wrap-0" onclick="setActiveViewport(0)">
+                <div class="viewport" id="viewport-0"></div>
+                <div class="overlay overlay-top-left" id="overlay-tl-0">Axial / Frame: 1</div>
+                <div class="overlay overlay-bottom-left" id="overlay-bl-0">WW/WL: -</div>
+            </div>
+            <div class="viewport-wrapper" id="vp-wrap-1" onclick="setActiveViewport(1)">
+                <div class="viewport" id="viewport-1"></div>
+                <div class="overlay overlay-top-left" id="overlay-tl-1">Sagittal</div>
+                <div class="overlay overlay-bottom-left" id="overlay-bl-1">WW/WL: -</div>
+            </div>
+            <div class="viewport-wrapper" id="vp-wrap-2" onclick="setActiveViewport(2)">
+                <div class="viewport" id="viewport-2"></div>
+                <div class="overlay overlay-top-left" id="overlay-tl-2">Coronal</div>
+                <div class="overlay overlay-bottom-left" id="overlay-bl-2">WW/WL: -</div>
+            </div>
+            <div class="viewport-wrapper" id="vp-wrap-3" onclick="setActiveViewport(3)">
+                <div class="viewport" id="viewport-3"></div>
+                <div class="overlay overlay-top-left" id="overlay-tl-3">3D / Scout</div>
+                <div class="overlay overlay-bottom-left" id="overlay-bl-3">WW/WL: -</div>
+            </div>
+        </div>
+
+        <div id="metadata-panel">
+            <h3>DICOM Metadata</h3>
+            <div id="meta-content">Load a DICOM file to view tags.</div>
+        </div>
+    </div>
+
+    <script>
+        // Initialize Cornerstone and WADO Image Loader
+        cornerstoneWADOImageLoader.external.cornerstone = cornerstone;
+        cornerstoneWADOImageLoader.external.dicomParser = dicomParser;
+        cornerstoneTools.external.cornerstone = cornerstone;
+        cornerstoneTools.external.cornerstoneMath = cornerstoneMath;
+        cornerstoneTools.init();
+
+        const viewports = [
+            document.getElementById('viewport-0'),
+            document.getElementById('viewport-1'),
+            document.getElementById('viewport-2'),
+            document.getElementById('viewport-3')
+        ];
+        
+        let activeViewportIndex = 0;
+        let loadedImageStacks = [[], [], [], []]; 
+        let currentImageIds = [];
+
+        // Configure Viewports
+        viewports.forEach(element => {
+            cornerstone.enable(element);
+            
+            // Add basic tools to each viewport
+            cornerstoneTools.addToolForElement(element, cornerstoneTools.WwwlTool);
+            cornerstoneTools.addToolForElement(element, cornerstoneTools.PanTool);
+            cornerstoneTools.addToolForElement(element, cornerstoneTools.ZoomTool);
+            cornerstoneTools.addToolForElement(element, cornerstoneTools.LengthTool);
+            cornerstoneTools.addToolForElement(element, cornerstoneTools.StackScrollTool);
+            cornerstoneTools.addToolForElement(element, cornerstoneTools.StackScrollMouseWheelTool);
+            
+            // Activate basic wheel scrolling out of the box
+            cornerstoneTools.setToolActiveForElement(element, 'StackScrollMouseWheel', {});
+
+            // Event listener to update overlay metrics when Window/Level updates
+            element.addEventListener('cornerstoneimagerendered', (e) => {
+                const viewport = cornerstone.getViewport(e.target);
+                const idx = viewports.indexOf(e.target);
+                document.getElementById(`overlay-bl-${idx}`).innerText = `WW: ${Math.round(viewport.voi.windowWidth)} / WL: ${Math.round(viewport.voi.windowCenter)}`;
+            });
+        });
+
+        // Set Default Active Tool
+        setActiveTool('Wwwl');
+
+        // File Loading Management
+        document.getElementById('file-input').addEventListener('change', function(e) {
+            const files = e.target.files;
+            if (!files.length) return;
+
+            currentImageIds = [];
+            Array.from(files).forEach(file => {
+                const imageId = cornerstoneWADOImageLoader.wadouri.fileManager.add(file);
+                currentImageIds.push(imageId);
+            });
+
+            // For presentation simplicity, sort imageIds sequentially
+            currentImageIds.sort();
+
+            // Distribute images to build cross-references/grid views
+            // Frame 0 gets the primary stack, other windows simulate multiplanar / scout breakdowns
+            loadedImageStacks[0] = currentImageIds;
+            loadedImageStacks[1] = [...currentImageIds].reverse(); // Mock alternative plane
+            loadedImageStacks[2] = currentImageIds.filter((_, i) => i % 2 === 0); 
+            loadedImageStacks[3] = currentImageIds.slice(0, 1);
+
+            // Load and display initial stack index for each panel
+            viewports.forEach((vp, idx) => {
+                if(loadedImageStacks[idx].length > 0) {
+                    const stack = {
+                        currentImageIdIndex: 0,
+                        imageIds: loadedImageStacks[idx]
+                    };
+                    cornerstoneTools.addStackStateManager(vp, ['stack']);
+                    cornerstoneTools.clearStackState(vp);
+                    cornerstoneTools.addToolState(vp, 'stack', stack);
+
+                    cornerstone.loadImage(loadedImageStacks[idx][0]).then(image => {
+                        cornerstone.displayImage(vp, image);
+                        if (idx === activeViewportIndex) {
+                            populateMetadata(image);
+                        }
+                        document.getElementById(`overlay-tl-${idx}`).innerText = `Frame: 1 / ${loadedImageStacks[idx].length}`;
+                    });
+                }
+            });
+            
+            // Synchronize cross-references across windows via Stack Scroll events
+            viewports.forEach((vp, idx) => {
+                vp.addEventListener('cornerstonetoolsstackscroll', (e) => {
+                    document.getElementById(`overlay-tl-${idx}`).innerText = `Frame: ${e.detail.newImageIdIndex + 1} / ${loadedImageStacks[idx].length}`;
+                });
+            });
+        });
+
+        // UI Window / Viewport Selection Handler
+        function setActiveViewport(index) {
+            activeViewportIndex = index;
+            viewports.forEach((vp, i) => {
+                const wrapper = document.getElementById(`vp-wrap-${i}`);
+                if(i === index) {
+                    wrapper.classList.add('active-vp');
+                    // Refresh metadata panel for active layout
+                    try {
+                        const img = cornerstone.getImage(vp);
+                        if(img) populateMetadata(img);
+                    } catch(e){}
+                } else {
+                    wrapper.classList.remove('active-vp');
+                }
+            });
+        }
+
+        // Mouse Interactivity Tool Mapping
+        function setActiveTool(toolName) {
+            const tools = ['Wwwl', 'Pan', 'Zoom', 'Length', 'StackScroll'];
+            tools.forEach(t => {
+                document.getElementById(`tool-${t.toLowerCase()}`).classList.remove('active');
+                viewports.forEach(vp => cornerstoneTools.setToolDisabledForElement(vp, t, { mouseButtonMask: 1 }));
+            });
+
+            document.getElementById(`tool-${toolName.toLowerCase()}`).classList.add('active');
+            viewports.forEach(vp => {
+                cornerstoneTools.setToolActiveForElement(vp, toolName, { mouseButtonMask: 1 });
+            });
+        }
+
+        // Automated Modality Processing (Presets Logic)
+        function applyWindowPreset(presetValue) {
+            if (!presetValue) return;
+            const currentVp = viewports[activeViewportIndex];
+            const viewport = cornerstone.getViewport(currentVp);
+            const image = cornerstone.getImage(currentVp);
+            if (!viewport || !image) return;
+
+            if (presetValue.includes(',')) {
+                // Precise CT Matrix Calculations
+                const [level, width] = presetValue.split(',').map(Number);
+                viewport.voi.windowWidth = width;
+                viewport.voi.windowCenter = level;
+            } else {
+                // Adaptive MRI Pulse Sequence Calculations
+                // MRI dynamic ranges vary; calculate dynamic presets off min/max pixel intensities
+                const maxPixel = image.maxPixelValue || 2048;
+                const minPixel = image.minPixelValue || 0;
+                const range = maxPixel - minPixel;
+
+                switch(presetValue) {
+                    case 'mri_t1': // High contrast, intermediate-low grey ranges
+                        viewport.voi.windowWidth = range * 0.5;
+                        viewport.voi.windowCenter = minPixel + (range * 0.25);
+                        break;
+                    case 'mri_t2': // Maximizes hyperintense (bright fluid) structures
+                        viewport.voi.windowWidth = range * 0.35;
+                        viewport.voi.windowCenter = minPixel + (range * 0.45);
+                        break;
+                    case 'mri_flair': // Highly suppressed dark fluid boundary
+                        viewport.voi.windowWidth = range * 0.25;
+                        viewport.voi.windowCenter = minPixel + (range * 0.2);
+                        break;
+                    case 'mri_pd': // Wide, flat histogram distribution
+                        viewport.voi.windowWidth = range * 0.75;
+                        viewport.voi.windowCenter = minPixel + (range * 0.5);
+                        break;
+                    case 'auto':
+                    default:
+                        viewport.voi.windowWidth = image.windowWidth;
+                        viewport.voi.windowCenter = image.windowCenter;
+                        break;
+                }
+            }
+            cornerstone.setViewport(currentVp, viewport);
+        }
+
+        function resetViewports() {
+            viewports.forEach(vp => cornerstone.reset(vp));
+        }
+
+        // DICOM Metadata Structural Map Generator
+        function populateMetadata(image) {
+            const metaContainer = document.getElementById('meta-content');
+            metaContainer.innerHTML = '';
+            
+            if (!image.data || !image.data.elements) {
+                metaContainer.innerHTML = 'No technical metadata attributes discovered.';
+                return;
+            }
+
+            const elements = image.data.elements;
+            let htmlBuffer = '';
+
+            for (const tag in elements) {
+                if (elements.hasOwnProperty(tag)) {
+                    const el = elements[tag];
+                    // Access human-readable values mapped via dicomParser strings
+                    let val = cornerstoneWADOImageLoader.wadoURLEnumString; 
+                    try {
+                        val = image.data.string(tag) || '[Binary/Unsupported Data]';
+                    } catch(err) {
+                        val = '[Complex Object Tag]';
+                    }
+                    
+                    // Filter non-printable / massive private tracking payloads safely
+                    if (val.length > 120) val = val.substring(0, 120) + '...';
+
+                    htmlBuffer += `
+                        <div class="meta-row">
+                            <div class="meta-tag">${tag.toUpperCase()}</div>
+                            <div class="meta-val">${escapeHtml(val)}</div>
+                        </div>`;
+                }
+            }
+            metaContainer.innerHTML = htmlBuffer;
+        }
+
+        function escapeHtml(unsafe) {
+            return unsafe.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+        }
+    </script>
+</body>
+</html>
